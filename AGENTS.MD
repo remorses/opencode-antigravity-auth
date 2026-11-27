@@ -107,6 +107,18 @@ src/
 
 ## Key Design Patterns
 
+### V2 public models
+
+`v2.ts` publishes canonical IDs only for Antigravity OAuth (or the legacy pool without
+a native connection). The internal catalog and `modelID` retain `antigravity-` to select
+the OAuth request transformer. API-key connections keep OpenCode's native source models.
+Connection changes reload the provider source; unsupported OAuth IDs fail closed.
+
+```text
+google/gemini-4-neon + OAuth ──▶ internal antigravity-gemini-4-neon ──▶ bearer request
+google/gemini-4-neon + key   ──▶ native Google model                ──▶ API-key request
+```
+
 ### 1. Request Interception
 Plugin intercepts `fetch()` for `generativelanguage.googleapis.com`, transforms to Antigravity format. Two header styles: `antigravity` (Electron-style UA + fingerprint) and `gemini-cli` (nodejs-client UA).
 

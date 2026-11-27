@@ -32,7 +32,8 @@ const SDK_PACKAGE = typeof import.meta.resolve === "function"
   : pathToFileURL(createRequire(import.meta.url).resolve("@ai-sdk/google")).href
 const GOOGLE_PACKAGE = `aisdk:${SDK_PACKAGE}`
 const API_KEY_SENTINEL = "antigravity-oauth"
-const ownsModel = (id: string) => id.startsWith("antigravity-")
+const catalogKey = (id: string) => `antigravity-${id}`
+const publicModelID = (id: string) => id.replace(/^antigravity-/, "")
 type Registration = { dispose(): Promise<void> }
 type Fetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
 
@@ -373,12 +374,12 @@ export const AntigravityV2Plugin = Plugin.define({
           const value = connection ? await ctx.integration.connection.resolve(connection) : undefined
           const stored = value?.type === "oauth" && value.methodID === "oauth" ? await loadAccounts() : undefined
           const boundID = connection?.type === "credential" ? await ctx.storage.get(`connection-account:${connection.id}`) : undefined
-          const next = isAntigravityCredential(value, stored?.accounts, boundID)
+          const next = !connection || isAntigravityCredential(value, stored?.accounts, boundID)
           if (disposed || (next === usesAntigravityOAuth && !modelReloadPending)) return
           usesAntigravityOAuth = next
           if (reload) {
             modelReloadPending = true
-            await ctx.model.reload()
+            await ctx.provider.reload()
             modelReloadPending = false
           }
         } catch (error) {
@@ -653,6 +654,7 @@ export const AntigravityV2Plugin = Plugin.define({
       await refreshModelAccess(false)
 
       registrations.push(await ctx.provider.transform((editor) => {
+        if (!usesAntigravityOAuth) return
         // Keep the native Google provider and every unrelated model intact.
         // Only a missing provider (e.g. a minimal host) needs a source template.
         if (!editor.get(PROVIDER_ID)) {
@@ -666,50 +668,34 @@ export const AntigravityV2Plugin = Plugin.define({
             if (provider.activation === "auto") provider.activation = "enabled"
           })
         }
-        if (accountCatalogLoaded) {
-          for (const id of editor.get(PROVIDER_ID)?.models.keys() ?? []) {
-            if (ownsModel(id) && !modelDefinitions[id]) editor.models.remove(PROVIDER_ID, id)
-          }
-        }
-        for (const [id, definition] of Object.entries(modelDefinitions)) {
+        // Unknown IDs must fail in our SDK hook, never send OAuth as a native API key.
+        editor.update(PROVIDER_ID, provider => { provider.package = GOOGLE_PACKAGE })
+        for (const [key, definition] of Object.entries(modelDefinitions)) {
+          const id = publicModelID(key)
           editor.models.update(PROVIDER_ID, id, (model) => {
-            Object.assign(model, structuredClone(definition), { package: GOOGLE_PACKAGE })
+            Object.assign(model, structuredClone(definition), { package: GOOGLE_PACKAGE, modelID: key })
             model.variants = structuredClone(definition.variants).map((variant) => ({ ...variant, id: Model.VariantID.make(variant.id) }))
           })
         }
       }))
 
       registrations.push(await ctx.model.transform((editor) => {
+        if (!usesAntigravityOAuth) return
         for (const model of editor.list(PROVIDER_ID)) {
           const id = String(model.id)
-          if (!ownsModel(id)) {
-            // Core uses OAuth access tokens as API keys on the native Google
-            // route. Only the Antigravity catalog can use this connection.
-            if (usesAntigravityOAuth) editor.update(PROVIDER_ID, id, target => { target.enabled = false })
-            continue
-          }
-          if (accountCatalogLoaded && !modelDefinitions[id]) {
-            // Configured models are raw overrides. Removing an override can
-            // reveal its native Google route; disable it explicitly instead.
-            editor.update(PROVIDER_ID, id, target => {
-              target.enabled = false
-              target.package = GOOGLE_PACKAGE
-            })
-            continue
-          }
           editor.update(PROVIDER_ID, id, (target) => {
-            // A native provider override can otherwise bypass the SDK hook.
             target.package = GOOGLE_PACKAGE
+            if (!modelDefinitions[catalogKey(id)]) target.enabled = false
+            else target.modelID = Model.ID.make(catalogKey(id))
           })
         }
       }))
 
       registrations.push(await ctx.aisdk.hook("sdk", async (event) => {
-        if (!ownsModel(event.model.id)) return
-        if (accountCatalogLoaded && !modelDefinitions[event.model.id]) {
+        if (event.package !== SDK_PACKAGE) return
+        if (!modelDefinitions[catalogKey(event.model.id)]) {
           throw new Error("This model is unavailable to the enabled Antigravity accounts. Refresh available models from /antigravity.")
         }
-        if (event.package !== SDK_PACKAGE) return
         event.sdk = createGoogleGenerativeAI({
           ...event.options,
           fetch: scopedFetch(event.options.fetch, event.model.body),

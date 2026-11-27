@@ -4,6 +4,11 @@
 
 ### Fixed
 
+- OpenCode V2 uses canonical model IDs such as `google/gemini-4-neon`.
+  The selected Google connection determines the catalog and transport: Antigravity
+  OAuth uses bearer authentication; API-key connections keep native Google routing.
+  Unsupported OAuth models and stale OAuth SDKs fail instead of falling back to API keys.
+
 - Fixed Issue #89 (data loss prevention when accounts file is unreadable):
   `loadAccounts()` previously returned `null` on any error (permission denied,
   corrupted JSON, invalid schema) identically to `ENOENT` (file not found).

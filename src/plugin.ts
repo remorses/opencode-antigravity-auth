@@ -1806,6 +1806,7 @@ export const createAntigravityPlugin = (providerId: string) => async (
           const latestAuth = await getAuth();
           checkLifetime();
           if (!isOAuthAuth(latestAuth)) {
+            if (runtimeVersion === 2) throw new Error("Google authentication changed. Select Antigravity OAuth and retry.")
             return sendFetch(input, init);
           }
 

@@ -37,13 +37,15 @@ To use a local checkout, run `npm ci && npm run build` and replace the package n
 
 ```sh
 opencode models
-opencode run --model=google/antigravity-gemini-4-hydrogen#high "Hello"
-opencode run --model=google/antigravity-gemini-4-hydrogen#xhigh "Hello"
-opencode run --model=google/antigravity-claude-opus-4-6-thinking#max "Hello"
-opencode run --model=google/antigravity-claude-sonnet-5-5#high "Hello"
+opencode run --model=google/gemini-4-neon "Hello"
+opencode run --model=google/gemini-4-hydrogen#high "Hello"
+opencode run --model=google/gemini-4-hydrogen#xhigh "Hello"
+opencode run --model=google/claude-sonnet-5-5#high "Hello"
 ```
 
-Models are discovered from your enabled accounts and cached for an hour. Availability depends on your Google plan. Select an `antigravity-*` model for Google OAuth. Native Google API-key models are hidden while Antigravity OAuth is selected and return when you switch to an API-key connection.
+Models are discovered from your enabled accounts and cached for an hour. Availability depends on your Google plan.
+
+**The selected connection chooses the transport.** In OpenCode V2, use canonical IDs such as `google/gemini-4-neon`, without `antigravity-`. Antigravity OAuth publishes the account's catalog through the OAuth transport. Selecting an API-key connection restores the native Google catalog and transport. Models outside the OAuth catalog fail without an API-key fallback.
 
 Inside OpenCode, open **`/antigravity`** (or **`/ag`**) to:
 
@@ -74,10 +76,9 @@ This fork includes critical stability, protocol compatibility, model architectur
 
 ### Extended Model Architecture and Tier Collapsing
 
-- **Gemini 4 Argon (`antigravity-gemini-4-argon`)**: Managed in a dedicated weekly-only quota bucket with tier routing (`low`, `medium`, `high`) and pre-discovery gating.
-- **Gemini 4 Hydrogen (`antigravity-gemini-4-hydrogen`)**: Consolidated into a single model entry supporting `low`, `medium`, `high`, and `xhigh` variants. Employs a numeric budget sentinel (`XHIGH_TIER_BUDGET = 65535`) to bypass `@ai-sdk/google` enum limitations while mapping cleanly to backend tiers.
-- **Claude 5.5 Support (`antigravity-claude-sonnet-5-5`, `antigravity-claude-opus-5-5`)**: Added pre-discovery pro-tier gating, automatic thinking detection via `supportsThinking` and catalog `displayName`, dynamic thinking budget mapping (`8192` / `16384` / `32768`), snake_case `thinkingConfig` payload transformation, and preserved tier model suffixes.
-- **Gemini 4 Hydrogen (`antigravity-gemini-4-hydrogen`)**: Consolidated into a single model definition with selectable variants (`low`, `medium`, `high`, `xhigh`) that rewrite backend IDs dynamically.
+- **Gemini 4 Argon (`gemini-4-argon`)**: Managed in a dedicated weekly-only quota bucket with tier routing (`low`, `medium`, `high`) and pre-discovery gating.
+- **Gemini 4 Hydrogen (`gemini-4-hydrogen`)**: Consolidated into a single model entry supporting `low`, `medium`, `high`, and `xhigh` variants. Employs a numeric budget sentinel (`XHIGH_TIER_BUDGET = 65535`) to bypass `@ai-sdk/google` enum limitations while mapping cleanly to backend tiers.
+- **Claude 5.5 Support (`claude-sonnet-5-5`, `claude-opus-5-5`)**: Added pre-discovery pro-tier gating, automatic thinking detection via `supportsThinking` and catalog `displayName`, dynamic thinking budget mapping (`8192` / `16384` / `32768`), snake_case `thinkingConfig` payload transformation, and preserved tier model suffixes.
 - **Orchestrator Model Filtering**: Excludes internal Orchestrator planner (`gemini-pro-orchestrator-g1-pro`) and worker (`gemini-flash-worker-agy`) models from the published V2 model catalog via `isChatModel`.
 
 ### Multi-Tier and Pro Quota Management

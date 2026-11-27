@@ -134,7 +134,9 @@ async function host(options: { value?: Credential.Value; connection?: boolean; n
   const provider = { ...Provider.Info.empty(Provider.ID.google), name: "Google", package: "@opencode/google" }
   const models = new Map<string, DeepMutable<Model.Info>>([
     ["gemini-native-only", Model.Info.default(Provider.ID.google, Model.ID.make("gemini-native-only")) as DeepMutable<Model.Info>],
+    ["gemini-4-neon", { ...Model.Info.default(Provider.ID.google, Model.ID.make("gemini-4-neon")), package: "@opencode/google" } as DeepMutable<Model.Info>],
   ])
+  const nativeModels = structuredClone(models)
   const record = { provider, models }
   const storage = new Map<string, unknown>()
   const events = new EventEmitter<{ event: [V2Event] }>()
@@ -142,6 +144,7 @@ async function host(options: { value?: Credential.Value; connection?: boolean; n
   let method: OAuthMethod | undefined
   let sdkHook: ((event: AISDKHooks["sdk"]) => Promise<void> | void) | undefined
   let modelTransform: ((editor: ModelEditor) => void) | undefined
+  let providerTransform: ((editor: ProviderEditor) => void) | undefined
   let tool: ToolInfo | undefined
   let accountHandlers: RpcHandlers<typeof AntigravityAccountsRpc> | undefined
   const disposals: ReturnType<typeof vi.fn>[] = []
@@ -196,7 +199,20 @@ async function host(options: { value?: Credential.Value; connection?: boolean; n
         return registration()
       },
     },
-    provider: { reload: vi.fn(async () => undefined), transform: async (callback: (editor: ProviderEditor) => void) => { callback(providerEditor); return registration() } },
+    provider: {
+      reload: vi.fn(async () => {
+        provider.package = "@opencode/google"
+        models.clear()
+        for (const [id, model] of structuredClone(nativeModels)) models.set(id, model)
+        providerTransform?.(providerEditor)
+        modelTransform?.(modelEditor)
+      }),
+      transform: async (callback: (editor: ProviderEditor) => void) => {
+        providerTransform = callback
+        callback(providerEditor)
+        return registration()
+      },
+    },
     model: {
       reload: vi.fn(async () => {
         // Core rebuilds from source definitions before applying transforms.
@@ -234,7 +250,7 @@ async function host(options: { value?: Credential.Value; connection?: boolean; n
     emit: (event: V2Event) => events.emit("event", event),
     setCredential: (next: Credential.Value, id?: string) => { value = next; connectionID = id },
     disconnect: () => { connected = false },
-    async sdk(id = "antigravity-gemini-3-flash", settings: Record<string, unknown> = {}) {
+    async sdk(id = "gemini-3-flash", settings: Record<string, unknown> = {}) {
       const model = models.get(id)
       if (!model) throw new Error("Missing model")
       const preparedFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init))
@@ -292,10 +308,22 @@ afterEach(async () => {
 })
 
 describe("OpenCode V2 adapter", () => {
+  it("publishes canonical Gemini IDs only for OAuth and preserves the native key route", async () => {
+    const oauth = await host()
+    expect(oauth.models.has("antigravity-gemini-4-neon")).toBe(false)
+    expect(oauth.models.get("gemini-4-neon")).toMatchObject({
+      modelID: "antigravity-gemini-4-neon",
+      package: googleSDKPackage,
+    })
+    const key = await host({ value: { type: "key", key: "test-api-key" } })
+    expect(key.models.get("gemini-4-neon")).toMatchObject({ package: "@opencode/google", modelID: "gemini-4-neon" })
+    expect(key.provider.package).toBe("@opencode/google")
+  })
+
   it.each(["antigravity", "oauth"])("hides native API-key models when using %s OAuth", async methodID => {
     const adapter = await host({ value: { ...credential(), methodID: Integration.MethodID.make(methodID) } })
     expect(adapter.models.get("gemini-native-only")?.enabled).toBe(false)
-    expect(adapter.models.get("antigravity-gemini-3-flash")?.enabled).toBe(true)
+    expect(adapter.models.get("gemini-3-flash")?.enabled).toBe(true)
   })
 
   it("preserves native models for another plugin's OAuth connection", async () => {
@@ -318,13 +346,15 @@ describe("OpenCode V2 adapter", () => {
     const adapter = await host()
     adapter.setCredential({ type: "key", key: "real-key" }, "native-key")
     adapter.emit({ type: "credential.switched", id: "event-key", created: Date.now(), data: { integrationID: "google", credentialID: "native-key" } } as V2Event)
-    await vi.waitFor(() => expect(adapter.ctx.model.reload).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(adapter.ctx.provider.reload).toHaveBeenCalledTimes(1))
     expect(adapter.models.get("gemini-native-only")?.enabled).toBe(true)
+    expect(adapter.models.get("gemini-4-neon")).toMatchObject({ package: "@opencode/google", modelID: "gemini-4-neon" })
 
     adapter.setCredential(credential(), "native-oauth")
     adapter.emit({ type: "credential.switched", id: "event-oauth", created: Date.now(), data: { integrationID: "google", credentialID: "native-oauth" } } as V2Event)
-    await vi.waitFor(() => expect(adapter.ctx.model.reload).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(adapter.ctx.provider.reload).toHaveBeenCalledTimes(2))
     expect(adapter.models.get("gemini-native-only")?.enabled).toBe(false)
+    expect(adapter.models.get("gemini-4-neon")).toMatchObject({ package: googleSDKPackage, modelID: "antigravity-gemini-4-neon" })
   })
 
   it.each(["credential.updated", "integration.updated"] as const)("updates the model catalog after %s and stops listening on cleanup", async type => {
@@ -339,14 +369,14 @@ describe("OpenCode V2 adapter", () => {
   it.each([true, false])("retries a failed model reload on the next credential event (initial OAuth=%s)", async initiallyOAuth => {
     const key = { type: "key", key: "real-key" } as const
     const adapter = await host({ value: initiallyOAuth ? credential() : key })
-    vi.mocked(adapter.ctx.model.reload).mockRejectedValueOnce(new Error("Temporary catalog reload failure"))
+    vi.mocked(adapter.ctx.provider.reload).mockRejectedValueOnce(new Error("Temporary catalog reload failure"))
     adapter.setCredential(initiallyOAuth ? key : credential())
     adapter.emit({ type: "credential.updated", id: "event-first", created: Date.now(), data: {} } as V2Event)
-    await vi.waitFor(() => expect(adapter.ctx.model.reload).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(adapter.ctx.provider.reload).toHaveBeenCalledTimes(1))
     expect(adapter.models.get("gemini-native-only")?.enabled).toBe(!initiallyOAuth)
 
     adapter.emit({ type: "credential.updated", id: "event-retry", created: Date.now(), data: {} } as V2Event)
-    await vi.waitFor(() => expect(adapter.ctx.model.reload).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(adapter.ctx.provider.reload).toHaveBeenCalledTimes(2))
     expect(adapter.models.get("gemini-native-only")?.enabled).toBe(initiallyOAuth)
   })
 
@@ -400,7 +430,7 @@ describe("OpenCode V2 adapter", () => {
     const network = mockNetwork()
     state.storage!.accounts.push({ ...pool().accounts[0]!, email: "second@example.test", refreshToken: "second" })
     const adapter = await host({ connection: false, catalog: { "gemini-4-hydrogen-high": {} }, catalogAccounts: { "antigravity-gemini-4-hydrogen-high": [accountID(state.storage!.accounts[1]!)] } })
-    const { sdk } = await adapter.sdk("antigravity-gemini-4-hydrogen-high")
+    const { sdk } = await adapter.sdk("gemini-4-hydrogen-high")
     await stream(sdk, "antigravity-gemini-4-hydrogen-high")
     const tokenRequests = network.mock.calls.filter(([input]) => String(input).includes("oauth2.googleapis.com/token"))
     expect(tokenRequests).toHaveLength(1)
@@ -418,9 +448,9 @@ describe("OpenCode V2 adapter", () => {
       },
       catalogAccounts: { "antigravity-gemini-4-hydrogen": [id] },
     })
-    expect(adapter.models.has("antigravity-gemini-4-hydrogen-high")).toBe(false)
-    expect(adapter.models.get("antigravity-gemini-4-hydrogen")?.variants.map(variant => variant.id)).toEqual(["low", "medium", "high"])
-    await expect(adapter.sdk("antigravity-gemini-4-hydrogen")).resolves.toBeDefined()
+    expect(adapter.models.has("gemini-4-hydrogen-high")).toBe(false)
+    expect(adapter.models.get("gemini-4-hydrogen")?.variants.map(variant => variant.id)).toEqual(["low", "medium", "high"])
+    await expect(adapter.sdk("gemini-4-hydrogen")).resolves.toBeDefined()
   })
 
   it("disables retired models from legacy config instead of exposing a native Google route", async () => {
@@ -435,29 +465,28 @@ describe("OpenCode V2 adapter", () => {
     // No model-catalog is cached, so accountCatalogLoaded === false and the
     // pre-discovery tier gate applies instead of per-account membership.
     const adapter = await host({ connection: false })
-    const { sdk: gatedSdk } = await adapter.sdk("antigravity-gemini-4-argon")
+    const { sdk: gatedSdk } = await adapter.sdk("gemini-4-argon")
     await expect(stream(gatedSdk, "antigravity-gemini-4-argon")).rejects.toThrow(
       "No enabled Antigravity account has access to this model",
     )
-    const { sdk: freeSdk } = await adapter.sdk("antigravity-gemini-4-hydrogen")
+    const { sdk: freeSdk } = await adapter.sdk("gemini-4-hydrogen")
     await expect(stream(freeSdk, "antigravity-gemini-4-hydrogen")).resolves.toBeDefined()
   })
 
   it("keeps its SDK route after Core rewrites standard Google packages following every transform", async () => {
     const adapter = await host({ nativeOverride: true })
     for (const [id, model] of adapter.models) {
-      if (!id.startsWith("antigravity-")) continue
       expect(model.package).toBe(googleSDKPackage)
       expect(model.package).toMatch(/^aisdk:file:\/\//)
     }
-    expect(adapter.provider.package).toBe("@opencode/google")
-    expect(adapter.models.get("gemini-native-only")?.package).toBe("@opencode/google")
+    expect(adapter.provider.package).toBe(googleSDKPackage)
+    expect(adapter.models.get("gemini-native-only")?.enabled).toBe(false)
   })
 
   it("streams a real SDK 3 request through the existing interceptor and preserves the prepared fetch", async () => {
     const network = mockNetwork()
     const adapter = await host({ nativeOverride: true })
-    const { sdk, preparedFetch } = await adapter.sdk()
+    const { sdk, preparedFetch } = await adapter.sdk("gemini-3-flash", { apiKey: "unused-environment-key" })
     const parts = await stream(sdk)
     expect(parts).toContainEqual(expect.objectContaining({ type: "text-delta", delta: "Hello from Antigravity" }))
     expect(parts).toContainEqual(expect.objectContaining({ type: "finish", finishReason: { unified: "stop", raw: "STOP" } }))
@@ -474,6 +503,11 @@ describe("OpenCode V2 adapter", () => {
     const body = await request.text()
     expect(body).not.toContain("antigravity-oauth")
     expect(JSON.parse(body)).toMatchObject({ project: "project", model: "gemini-3-flash", request: { contents: expect.any(Array) } })
+    await expect(adapter.sdk("gemini-native-only")).rejects.toThrow("unavailable to the enabled Antigravity accounts")
+    adapter.setCredential({ type: "key", key: "new-api-key" })
+    network.mockClear()
+    await expect(stream(sdk)).rejects.toThrow("Connect Google with Antigravity OAuth")
+    expect(network).not.toHaveBeenCalled()
   })
 
   it("only changes owned models and leaves native Google API-key access available", async () => {
@@ -481,7 +515,7 @@ describe("OpenCode V2 adapter", () => {
     expect(adapter.provider.package).toBe("@opencode/google")
     expect(adapter.models.get("gemini-native-only")?.package).toBeUndefined()
     expect(adapter.models.get("gemini-native-only")?.enabled).toBe(true)
-    expect(adapter.models.get("antigravity-gemini-3-flash")?.package).toBe(googleSDKPackage)
+    expect(adapter.models.has("gemini-3-flash")).toBe(false)
     expect(adapter.models.has("gemini-2.5-flash")).toBe(false)
     const { sdk } = await adapter.sdk("gemini-native-only", { apiKey: "real-key", baseURL: "https://custom.example.test" })
     expect(sdk).toBeUndefined()
@@ -764,7 +798,7 @@ describe("discovery and account eligibility regressions", () => {
     state.storage!.accounts.push({ ...pool().accounts[0]!, email: "gemini-eligible@example.test", refreshToken: "gemini-eligible", rateLimitResetTimes: { "gemini-antigravity": Date.now() + 3600_000 } })
     const id = "antigravity-gemini-4-hydrogen-high"
     const adapter = await host({ connection: false, catalog: { "gemini-4-hydrogen-high": {} }, catalogAccounts: { [id]: [accountID(state.storage!.accounts[1]!)] } })
-    const { sdk } = await adapter.sdk(id)
+    const { sdk } = await adapter.sdk(id.replace(/^antigravity-/, ""))
     const controller = new AbortController()
     const original = AccountManager.prototype.hasOtherAccountWithAntigravityAvailable
     let checks = 0
@@ -784,7 +818,7 @@ describe("discovery and account eligibility regressions", () => {
     state.storage!.accounts.push({ ...pool().accounts[0]!, email: "gemini-eligible@example.test", refreshToken: "gemini-eligible", rateLimitResetTimes: { "gemini-antigravity": Date.now() + 3600_000 } })
     const id = "antigravity-gemini-4-hydrogen-high"
     const adapter = await host({ connection: false, catalog: { "gemini-4-hydrogen-high": {} }, catalogAccounts: { [id]: [accountID(state.storage!.accounts[1]!)] } })
-    const { sdk } = await adapter.sdk(id)
+    const { sdk } = await adapter.sdk(id.replace(/^antigravity-/, ""))
     const original = AccountManager.prototype.hasOtherAccountWithAntigravityAvailable
     let checks = 0
     vi.spyOn(AccountManager.prototype, "hasOtherAccountWithAntigravityAvailable").mockImplementation(function (this: AccountManager, ...args) {
@@ -819,7 +853,7 @@ describe("discovery and account eligibility regressions", () => {
     const highAccount = accountID(state.storage!.accounts[1]!)
     const lowAccount = accountID(state.storage!.accounts[0]!)
     const adapter = await host({ connection: false, discoverModels: true, catalog: { "gemini-4-hydrogen-high": {} }, catalogAccounts: { [model]: [highAccount] } })
-    const { sdk } = await adapter.sdk(model)
+    const { sdk } = await adapter.sdk(model.replace(/^antigravity-/, ""))
     await stream(sdk, model)
     const context = { signal: new AbortController().signal, error: () => { throw new Error("Unexpected RPC error") } }
     await adapter.accountHandlers!.update({ id: highAccount, action: "disable" }, context)
@@ -833,7 +867,7 @@ describe("discovery and account eligibility regressions", () => {
     state.storage!.accounts.push({ ...pool().accounts[0]!, email: "eligible@example.test", refreshToken: "eligible", rateLimitResetTimes: { claude: Date.now() + 10 * 3600_000 } })
     const id = "antigravity-claude-sonnet-5-5-high"
     const adapter = await host({ connection: false, catalog: { "claude-sonnet-5-5-high": {} }, catalogAccounts: { [id]: [accountID(state.storage!.accounts[1]!)] } })
-    const { sdk } = await adapter.sdk(id)
+    const { sdk } = await adapter.sdk(id.replace(/^antigravity-/, ""))
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(new Error("test deadline reached")), 1000)
     try {
@@ -1165,7 +1199,7 @@ describe("native loader credential identity", () => {
     await adapter.accountHandlers!.quotas({ id: secondID }, context)
     const realStorage = await import("./plugin/storage.ts")
     expect((await realStorage.loadAccounts())!.accounts[1]!.refreshToken).toBe("second-current")
-    const next = await adapter.sdk("antigravity-claude-sonnet-5-5-high")
+    const next = await adapter.sdk("claude-sonnet-5-5-high")
     await expect(stream(next.sdk, "antigravity-claude-sonnet-5-5-high")).resolves.toContainEqual(expect.objectContaining({ type: "text-delta" }))
     expect(seen).toEqual(["second", "second-current"])
   })
@@ -1550,7 +1584,7 @@ describe("final async boundary audit", () => {
     const cached = adapter.storage.get("model-catalog") as { models: Record<string, AvailableModel>; accounts: Record<string, string[]> }
     expect.soft(cached.models).not.toHaveProperty("claude-sonnet-5-5-high")
     const restarted = await host({ connection: false, catalog: cached.models, catalogAccounts: cached.accounts })
-    await expect(restarted.sdk("antigravity-claude-sonnet-5-5-high")).rejects.toThrow("Missing model")
+    await expect(restarted.sdk("claude-sonnet-5-5-high")).rejects.toThrow("Missing model")
     expect(sentModels).toHaveLength(0)
   })
 
@@ -1804,7 +1838,7 @@ describe("OAuth completing during an earlier save", () => {
       catalog: { "gemini-4-hydrogen-high": {} },
       catalogAccounts: { "antigravity-gemini-4-hydrogen-high": [accountID(state.storage!.accounts[0]!)] },
     })
-    const { sdk } = await adapter.sdk("antigravity-gemini-4-hydrogen-high")
+    const { sdk } = await adapter.sdk("gemini-4-hydrogen-high")
     const pending = stream(sdk, "antigravity-gemini-4-hydrogen-high")
     await vi.waitFor(() => expect(releaseStream).toBeDefined())
 
@@ -1979,7 +2013,7 @@ describe("free account first", () => {
     const network = mockNetwork()
     const ids = proAndFree()
     const adapter = await host({ connection: false, catalog: { "gemini-4-hydrogen-high": {} }, catalogAccounts: { "antigravity-gemini-4-hydrogen-high": ids } })
-    const { sdk } = await adapter.sdk("antigravity-gemini-4-hydrogen-high")
+    const { sdk } = await adapter.sdk("gemini-4-hydrogen-high")
 
     await stream(sdk, "antigravity-gemini-4-hydrogen-high")
     expect(tokenBodies(network)[0]).toContain("refresh_token=free")
@@ -1995,7 +2029,7 @@ describe("free account first", () => {
     const ids = proAndFree()
     state.configOverrides = { free_account_first: false }
     const adapter = await host({ connection: false, catalog: { "gemini-4-hydrogen-high": {} }, catalogAccounts: { "antigravity-gemini-4-hydrogen-high": ids } })
-    const { sdk } = await adapter.sdk("antigravity-gemini-4-hydrogen-high")
+    const { sdk } = await adapter.sdk("gemini-4-hydrogen-high")
 
     await stream(sdk, "antigravity-gemini-4-hydrogen-high")
     expect(tokenBodies(network)[0]).toContain("refresh_token=refresh")
