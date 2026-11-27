@@ -93,7 +93,7 @@ This fork includes critical stability, protocol compatibility, model architectur
 - **Storage Corruption Protection**: Utilizes atomic file replacement with proper lockfiles and graceful degradation when reading unreadable storage, preventing accidental account pool deletion.
 - **Test Fixture Storage Isolation**: Completely mocks storage across all test suites, preventing test fixtures (e.g. `test@example.com`) from leaking into `~/.config/opencode/antigravity-accounts.json`.
 - **License Benching**: Sequesters accounts lacking product licenses instead of consuming fail-fast retry budgets across all accounts.
-- **System Prompt Fingerprint Neutralization**: Strips competing client instructions and conflicting prompt directives that trigger Google backend rejections.
+- **Instruction preservation**: Keeps client identity text and tool paths such as `tools.opencode.session_move` intact.
 - **Hub User-Agent Changelist**: Sends the official Google Antigravity Hub build changelist header in outgoing requests for upstream protocol compatibility.
 
 ## Development
